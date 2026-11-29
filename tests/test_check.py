@@ -262,8 +262,8 @@ def notified_by_watch(tiles):
 AIR_MAIN_US = "MacBook Air 本命 (USキーボード)"
 AIR_MAIN_JIS = "MacBook Air 本命 (JISキーボード)"
 AIR_32_US = "MacBook Air 32GB以上 (USキーボード)"
-PRO_US = "MacBook Pro 32GB以上 (USキーボード)"
-PRO_32_JIS = "MacBook Pro 32GB以上 (JISキーボード)"
+PRO_US = "MacBook Pro 32GB以上・1TB以上 (USキーボード)"
+PRO_32_JIS = "MacBook Pro 32GB以上・1TB以上 (JISキーボード)"
 
 
 class SpecificationTests(unittest.TestCase):
@@ -300,8 +300,8 @@ class SpecificationTests(unittest.TestCase):
         self.assertTrue(check.WATCHES[0]["header"].startswith("⭐ **【本命】"))
         self.assertTrue(check.WATCHES[1]["header"].startswith("⭐ **【本命】"))
         self.assertIn("メモリ32GB以上・USキーボードの整備済MacBook Air", check.WATCHES[2]["header"])
-        self.assertIn("14インチ・M5以降・メモリ32GB以上・USキーボードの整備済MacBook Pro", check.WATCHES[3]["header"])
-        self.assertIn("メモリ32GB以上・JISキーボードの整備済MacBook Pro", check.WATCHES[4]["header"])
+        self.assertIn("14インチ・M5以降・メモリ32GB以上・SSD 1TB以上・USキーボードの整備済MacBook Pro", check.WATCHES[3]["header"])
+        self.assertIn("メモリ32GB以上・SSD 1TB以上・JISキーボードの整備済MacBook Pro", check.WATCHES[4]["header"])
 
     def test_air_main_spec_is_exactly_32gb_1tb_13inch(self):
         self.assertTrue(check.specs_air_main(air_with()))
@@ -769,3 +769,75 @@ class MainConfigAlertTests(unittest.TestCase):
                 check.main()
         self.assertEqual(len(notify.call_args_list), 1)
         self.assertTrue(notify.call_args.kwargs.get("main"))
+
+
+class ProStorageTests(unittest.TestCase):
+    """14インチProはSSD 1TB以上だけ通知する（2026-11-29）。SSDが読めないものは対象外。"""
+
+    def test_storage_gb_parses_gb_and_tb(self):
+        for value, expected in (("512gb", 512), ("1tb", 1024), ("2TB", 2048), ("8tb", 8192), ("", None), (None, None), ("abc", None)):
+            with self.subTest(value=value):
+                self.assertEqual(check.storage_gb(value), expected)
+
+    def test_pro_needs_1tb_or_more(self):
+        for storage, expected in (("256gb", False), ("512gb", False), ("1tb", True), ("2tb", True), ("8tb", True), (None, False)):
+            with self.subTest(storage=storage):
+                self.assertEqual(check.specs_pro14_min_memory(pro_with(memory="32gb", storage=storage)), expected)
+
+    def test_512gb_pro_is_not_notified_by_any_watch(self):
+        self.assertEqual(notified_by_watch([pro_with(memory="32gb", storage="512gb"), pro_with(memory="48gb", storage="512gb", kb="JIS")]), {})
+
+    def test_air_ssd_rules_are_unchanged(self):
+        self.assertTrue(check.specs_air_min_memory(air_with(memory="32gb", storage="512gb")))
+
+
+class NewChipAlertTests(unittest.TestCase):
+    """M6以降の出品はM5と見分けられるよう、世代を目立たせて表示する。"""
+
+    def item(self, chip, layout="jis"):
+        tile = air_tile()
+        tile["title"] = f"13インチMacBook Air 10コアCPUと10コアGPUを搭載したApple {chip}チップ"
+        return {"title": "x", "price": "297,800円", "url": "u", "specs": check.describe_specs(tile, layout)}
+
+    def payload(self, items, main=False):
+        os.environ.pop("DISCORD_WEBHOOK_URL", None)
+        with mock.patch("builtins.print") as printed:
+            check.notify_discord(items, "見出し", main=main)
+        return [json.loads(c.args[0]) for c in printed.call_args_list if c.args and c.args[0].startswith("{")][0]
+
+    def test_chip_generation(self):
+        self.assertEqual(check.chip_generation(self.item("M6 Pro")), 6)
+        self.assertEqual(check.chip_generation(self.item("M5")), 5)
+        self.assertIsNone(check.chip_generation({"specs": {"chip": None}}))
+        self.assertIsNone(check.chip_generation({}))
+
+    def test_m6_embed_has_badge_and_blue(self):
+        embed = check.item_embed(self.item("M6"))
+        self.assertTrue(embed["title"].startswith("🆕【M6】"))
+        self.assertEqual(embed["color"], check.NEW_CHIP_COLOR)
+        fields = {f["name"]: f["value"] for f in embed["fields"]}
+        self.assertIn("🆕", fields["🧠 チップ"])
+        self.assertIn("M6", fields["🧠 チップ"])
+
+    def test_m7_shows_its_own_generation(self):
+        self.assertTrue(check.item_embed(self.item("M7 Max"))["title"].startswith("🆕【M7】"))
+
+    def test_m5_embed_is_unchanged(self):
+        embed = check.item_embed(self.item("M5 Pro"))
+        self.assertNotIn("🆕", embed["title"])
+        self.assertEqual(embed["color"], check.NORMAL_COLOR)
+
+    def test_heading_only_when_m6_included(self):
+        content = self.payload({"A": self.item("M6"), "B": self.item("M5")})["content"]
+        self.assertTrue(content.startswith("## 🆕 M6世代のチップの出品です"))
+        self.assertEqual(self.payload({"B": self.item("M5")})["content"], f"<@{check.MENTION_USER_ID}> 見出し")
+
+    def test_m6_main_us_keeps_all_marks_and_us_red(self):
+        payload = self.payload({"A": self.item("M6", "us")}, main=True)
+        self.assertTrue(payload["content"].startswith(check.MAIN_ALERT_HEADING + check.US_ALERT_HEADING + "## 🆕 M6"))
+        embed = payload["embeds"][0]
+        self.assertTrue(embed["title"].startswith(check.US_TITLE_PREFIX + check.MAIN_TITLE_PREFIX + "🆕【M6】"))
+        self.assertEqual(embed["color"], check.US_ALERT_COLOR)
+
+    def test_m6_main_jis_stays_gold(self):
+        self.assertEqual(check.item_embed(self.item("M6"), main=True)["color"], check.MAIN_ALERT_COLOR)

@@ -4,14 +4,16 @@
   1. MacBook Air 本命 US配列 : 13インチ・メモリ32GB・SSD 1TB
   2. MacBook Air 本命 JIS配列: 同上
   3. MacBook Air 32GB以上 US配列: 13インチ・メモリ32GB以上で、本命（32GB/1TB）ではないもの（SSD不問）
-  4. MacBook Pro US配列  : 14インチ・メモリ32GB以上
-  5. MacBook Pro JIS配列 : 14インチ・メモリ32GB以上
+  4. MacBook Pro US配列  : 14インチ・メモリ32GB以上・SSD 1TB以上
+  5. MacBook Pro JIS配列 : 14インチ・メモリ32GB以上・SSD 1TB以上
 
 経緯: 2026-11-17に購入構成を「13インチAir・32GB・1TB」の1つに絞ったが、
 2026-11-23にユーザーが「本命より少し条件の低いものも知りたい」と希望したため、近い構成も通知するよう拡張した。
 本命だけは見出しに⭐【本命】を付けて見分けられるようにしている。
 2026-11-25にユーザーの希望で全ウォッチのメモリ下限を32GB以上に引き上げた（Proのメモリ不問も廃止）。
-32GB未満、JISのAirで本命以外、15インチAir・16インチPro、M4以前は通知しない。
+2026-11-29にユーザーの希望でProにSSD 1TB以上の条件を追加した（SSD不明のProは対象外）。
+M6以降のチップの出品は、通知で🆕【M6】のように世代を目立たせて表示する（M5と見分けるため）。
+32GB未満、JISのAirで本命以外、1TB未満のPro、15インチAir・16インチPro、M4以前は通知しない。
 
 Mac mini監視は2026-08-26に停止（M6搭載の新型が発売され整備済品を待つ必要がなくなったため）。
 復活させる場合はgit履歴の is_mac_mini と WATCHES のMac miniエントリを参照。
@@ -48,7 +50,9 @@ JIS_KEYBOARD_RE = re.compile(r"(JIS|ＪＩＳ|日本語)[^、。]{0,12}キーボ
 TARGET_MEMORY_GB = 32  # 本命: tsMemorySize が "32gb" のものだけ
 TARGET_STORAGE = "1tb"  # 本命: filters.dimensions.dimensionCapacity が "1tb" のものだけ
 MIN_MEMORY_GB = 32  # 本命以外のウォッチ（3〜5）の下限（32GB以上。24GB以下・メモリ不明は通知しない）
+MIN_PRO_STORAGE_GB = 1024  # Pro（ウォッチ4・5）のSSD下限（1TB以上。SSD不明は通知しない）
 MIN_CHIP_GENERATION = 5  # M5以降（M5 Pro/Max・M6以降も含む。チップ世代の数字で判定）
+NEW_CHIP_GENERATION = 6  # この世代以降（M6〜）は通知で🆕【M6】のように目立たせ、M5と見分けられるようにする
 
 
 def tile_model(tile):
@@ -154,6 +158,14 @@ def tile_facts(tile):
     }
 
 
+def storage_gb(storage):
+    # "512gb" → 512、"1tb" → 1024。読めなければNone（推測しない）
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(gb|tb)", str(storage or "").strip().lower())
+    if not m:
+        return None
+    return int(float(m[1]) * (1024 if m[2] == "tb" else 1))
+
+
 def _is_target(tile, model, screen):
     # 機種・画面インチ・M5以降を満たすか（5つのウォッチ共通の土台）。facts も一緒に返す
     f = tile_facts(tile)
@@ -185,10 +197,17 @@ def specs_air_min_memory(tile):
 
 
 def specs_pro14_min_memory(tile):
-    # ウォッチ4・5: 14インチPro・32GB以上（メモリが読めないものは対象外）。
+    # ウォッチ4・5: 14インチPro・32GB以上・SSD 1TB以上（メモリ・SSDが読めないものは対象外）。
     # US/JISの振り分けはキーボード配列の判定で行うので、2ウォッチで同じ条件を共用しても重複通知にならない
     ok, f = _is_target(tile, "macbookpro", 14)
-    return ok and f["memory"] is not None and f["memory"] >= MIN_MEMORY_GB
+    ssd = storage_gb(f["storage"])
+    return (
+        ok
+        and f["memory"] is not None
+        and f["memory"] >= MIN_MEMORY_GB
+        and ssd is not None
+        and ssd >= MIN_PRO_STORAGE_GB
+    )
 
 
 def matches_specs(tile):
@@ -215,6 +234,30 @@ US_ALERT_HEADING = "# 🚨🚨🚨 USキーボードの整備済MacBookが出ま
 MAIN_ALERT_COLOR = 0xFFD700
 MAIN_TITLE_PREFIX = "👑⭐【本命】⭐👑 "
 MAIN_ALERT_HEADING = "# 👑⭐ 本命のMacBook Airが出ました！ ⭐👑\n## 13インチ・M5以降・32GB・1TB ── 売り切れる前に今すぐ確認を！\n"
+
+
+# M6以降のチップの出品は、M5と一目で見分けられるようタイトル先頭に世代（🆕【M6】など）を付け、
+# メッセージ本文にも見出しを付ける。色は本命・USの色をそのまま使い、どちらでもなければ青にする。
+NEW_CHIP_COLOR = 0x3498DB
+
+
+def chip_generation(item):
+    # specs["chip"]（"M6 Pro" など）から世代の数字を取り出す。読めなければNone
+    m = re.match(r"M(\d+)", str((item.get("specs") or {}).get("chip") or ""))
+    return int(m[1]) if m else None
+
+
+def is_new_chip_item(item):
+    gen = chip_generation(item)
+    return gen is not None and gen >= NEW_CHIP_GENERATION
+
+
+def new_chip_heading(items):
+    gens = sorted({chip_generation(i) for i in items if is_new_chip_item(i)})
+    if not gens:
+        return ""
+    label = "・".join(f"M{g}" for g in gens)
+    return f"## 🆕 {label}世代のチップの出品です（M5ではありません） 🆕\n"
 
 
 def is_us_item(item):
@@ -289,18 +332,18 @@ WATCHES = [
         "matches": is_macbook_us,
     },
     {
-        "name": "MacBook Pro 32GB以上 (USキーボード)",
+        "name": "MacBook Pro 32GB以上・1TB以上 (USキーボード)",
         "model": "macbookpro",
         "url": PRO_URL,
-        "header": "💻 **14インチ・M5以降・メモリ32GB以上・USキーボードの整備済MacBook Proが出品されました！**",
+        "header": "💻 **14インチ・M5以降・メモリ32GB以上・SSD 1TB以上・USキーボードの整備済MacBook Proが出品されました！**",
         "specs": specs_pro14_min_memory,
         "matches": is_macbook_us,
     },
     {
-        "name": "MacBook Pro 32GB以上 (JISキーボード)",
+        "name": "MacBook Pro 32GB以上・1TB以上 (JISキーボード)",
         "model": "macbookpro",
         "url": PRO_URL,
-        "header": "💻 **14インチ・M5以降・メモリ32GB以上・JISキーボードの整備済MacBook Proが出品されました！**",
+        "header": "💻 **14インチ・M5以降・メモリ32GB以上・SSD 1TB以上・JISキーボードの整備済MacBook Proが出品されました！**",
         "specs": specs_pro14_min_memory,
         "matches": is_macbook_jis,
     },
@@ -421,9 +464,13 @@ def item_embed(item, main=False):
     if specs.get("nano_texture"):
         appearance += "\nNano-textureディスプレイ"
     us = is_us_item(item)
+    new_chip = is_new_chip_item(item)
     title = "｜".join(summary)
     description = f"💴 **{item['price']}**　👉 タイトルをクリックで商品ページへ"
     keyboard_text = specs.get("keyboard") or unknown
+    if new_chip:
+        title = f"🆕【M{chip_generation(item)}】" + title
+        chip_text = f"🆕 **{chip_text}**"
     if main:
         title = MAIN_TITLE_PREFIX + title
         description = "👑 **本命の構成です！売り切れる前にすぐ確認を！** 👑\n" + description
@@ -437,7 +484,7 @@ def item_embed(item, main=False):
         "title": title[:256],
         "url": item["url"],
         "description": description,
-        "color": US_ALERT_COLOR if us else MAIN_ALERT_COLOR if main else NORMAL_COLOR,
+        "color": US_ALERT_COLOR if us else MAIN_ALERT_COLOR if main else NEW_CHIP_COLOR if new_chip else NORMAL_COLOR,
         "fields": [
             {"name": "🧠 チップ", "value": chip_text, "inline": True},
             # Apple シリコンはメモリをGPUと共有するため、このメモリ量がVRAMとしても使われる
@@ -453,8 +500,10 @@ def notify_discord(new_items, header, main=False):
     """main=True は本命ウォッチ（13インチAir・32GB・1TB）の通知。見出しと色で目立たせる。"""
     webhook = os.environ.get("DISCORD_WEBHOOK_URL")
     embeds = [item_embed(item, main=main) for item in new_items.values()]
-    heading = (MAIN_ALERT_HEADING if main else "") + (
-        US_ALERT_HEADING if any(is_us_item(item) for item in new_items.values()) else ""
+    heading = (
+        (MAIN_ALERT_HEADING if main else "")
+        + (US_ALERT_HEADING if any(is_us_item(item) for item in new_items.values()) else "")
+        + new_chip_heading(new_items.values())
     )
     payload_base = {"content": f"{heading}<@{MENTION_USER_ID}> {header}"}
     # Discordのembedは1メッセージ10件まで
